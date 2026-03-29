@@ -29,8 +29,8 @@ public class MyController {
     //对话接口
     @RequestMapping(method = RequestMethod.GET, path = "/ai")
     public Flux<String> chat(String input){
-        return chatClient.prompt(input).stream().content();
-//        return chatService.chat(input);
+//        return chatClient.prompt(input).stream().content();
+        return chatService.chat(input);
     }
 
     //上传文档接口
