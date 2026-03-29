@@ -90,7 +90,7 @@ public class ChatServiceImpl {
                             【第一件事：意图分类】
                             intent 只能是以下四个值之一：
                             - KNOWLEDGE：咨询景点介绍、门票、攻略、美食、住宿、气候等知识性问题
-                                         例："西湖有什么好玩的" / "故宫怎么买票" / "成都有什么好吃的"
+                                         例："西湖有什么好玩的" / "故宫怎么买票" / "成都有什么好吃的" / "有哪些好玩的海边景点" / "广州民宿推荐"
                             - TICKET：查询或购买高铁、火车、机票的班次、余票、时刻表
                                       例："北京到上海明天有高铁吗" / "查一下广州到深圳的车票"
                             - NAVIGATION：导航、查路线、查距离、搜索周边设施
@@ -98,21 +98,21 @@ public class ChatServiceImpl {
                             - PLANNING：规划包含天数或多个目的地的完整出行行程
                                         例："帮我规划三天杭州行程" / "五一去云南玩一周怎么安排"
                             
-                            【第二件事：查询改写】
-                            将用户的口语化输入改写为更适合检索和回答的专业表述：
-                            - KNOWLEDGE / PLANNING：扩展为包含景点名、关键属性词的检索友好句子
-                              原始："故宫好不好玩" → 改写："北京故宫游览体验 景点推荐 门票价格 开放时间 参观攻略"
-                            - TICKET：补全出发地、目的地、日期等要素
-                              原始："明天北京到上海高铁" → 改写："查询明天北京南站至上海虹桥高铁班次余票时刻表"
-                            - NAVIGATION：明确起点终点和需求
-                              原始："去故宫怎么走" → 改写："导航从当前位置到北京故宫最优路线公共交通方式"
+                            【第二件事：双路查询改写】
+                            ① ragQuery（给向量数据库语义检索）：
+                               用自然语言重新表达用户意图，去除口语化词汇（如"小红书上"、"听说"）
+                               保持简洁不超过15个字，不添加用户原文中没有提及的地名或信息
                             
-                            【城市提取】
-                            只取最主要的一个城市，未提及则为 null
+                            ② tavilyQuery（给网络搜索引擎）：
+                               贴近搜索引擎习惯，可加上当前年份提升时效性
+                               不添加用户原文中没有提及的地名或信息
                             
-                            【输出格式】
-                            只输出一行 JSON，不要解释、不要 markdown：
-                            {"intent":"KNOWLEDGE","city":"北京","rewrittenQuery":"北京故宫游览体验 景点推荐 门票价格 开放时间"}
+                            【重要约束】两个字段严禁添加用户没有明确提及的地名、景点名或具体信息！
+                            
+                            【城市提取】只取用户明确提及的中国城市名，未提及则为 null
+                            
+                            【输出格式】只输出一行 JSON，不要解释、不要 markdown：
+                            {"intent":"KNOWLEDGE","city":null,"ragQuery":"清明节海边景点旅游","tavilyQuery":"清明节海边景点推荐 2025"}
                             """)
                 .user(input)
                 .call()
@@ -127,7 +127,7 @@ public class ChatServiceImpl {
             // 解析失败时兜底，走知识问答分支
             log.warn("QueryAnalysis parse failed, fallback to default. raw={}", raw);
             // 三个字段都要给：intent、city、rewrittenQuery
-            return new QueryAnalysis(QueryAnalysis.TravelIntent.KNOWLEDGE, null, input);
+            return new QueryAnalysis(QueryAnalysis.TravelIntent.KNOWLEDGE, null, input, input);
         }
     }
 
@@ -138,20 +138,18 @@ public class ChatServiceImpl {
         QueryAnalysis analysis = analyze(input);
         log.info("QueryAnalysis result: {}", analysis);
 
-        String query = analysis.rewrittenQuery() != null
-                ? analysis.rewrittenQuery()
-                : input;
-
         // Step 2：路由，把 input 和 city 交给对应的执行分支
         return switch (analysis.intent()) {
-            case KNOWLEDGE, PLANNING -> ragChat(query, analysis.city());
-            case TICKET, NAVIGATION  -> directChat(query);
+            case KNOWLEDGE, PLANNING -> ragChat(input, analysis.city(),
+                                            analysis.ragQuery(), analysis.tavilyQuery());
+            case TICKET, NAVIGATION  -> directChat(input);
         };
     }
 
-    public Flux<String> ragChat(String input, String city){
+    public Flux<String> ragChat(String input, String city,
+                                    String ragQuery, String tavilyQuery){
         log.info("qwen输入:\n input:{} city{}", input, city);
-        Query query = new Query(input);
+
         // --- pgvector：精选知识库，按城市过滤 ---
         VectorStoreDocumentRetriever.Builder pgBuilder = VectorStoreDocumentRetriever
                 .builder()
@@ -166,12 +164,12 @@ public class ChatServiceImpl {
             pgBuilder.filterExpression(expression);
         }
 
-        List<Document> pgDocs = pgBuilder.build().retrieve(query);
+        List<Document> pgDocs = pgBuilder.build().retrieve(new Query(ragQuery));
         pgDocs.forEach(d -> d.getMetadata().put("source_type", "vector_store"));
         log.info("pgvector retrieved {} docs", pgDocs.size());
 
         // --- Tavily：实时网络搜索 ---
-        List<Document> tavilyDocs = tavilyRetriever.retrieve(query);
+        List<Document> tavilyDocs = tavilyRetriever.retrieve(new Query(tavilyQuery));
         log.info("Tavily retrieved {} docs", tavilyDocs.size());
 
         // --- 合并两路 ---
