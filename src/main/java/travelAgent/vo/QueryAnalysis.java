@@ -1,6 +1,8 @@
 package travelAgent.vo;
 
-public record QueryAnalysis(TravelIntent intent, String city) {
+public record QueryAnalysis(TravelIntent intent,
+                            String city,
+                            String rewrittenQuery) {
     public enum TravelIntent {
         KNOWLEDGE,   // 景点/攻略/美食/住宿
         TICKET,      // 火车票/机票

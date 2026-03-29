@@ -47,5 +47,7 @@ spring:
         schema-name: public
     model:
       embedding: openai
+tavily:
+  api-key: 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
 server:
   port: 14144
